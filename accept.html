@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>To-do · Accept a shared list</title><link rel="icon" href="icon.png"><link rel="stylesheet" href="style.css">
+<style>
+  button{font:inherit;font-weight:600;font-size:18px;padding:14px 22px;border-radius:10px;border:0;background:#eeebe6;color:#121110;cursor:pointer;margin-top:8px}
+  button[disabled]{opacity:.5;cursor:default}
+  .err{color:#ff8a70}.ok{color:#9be29b}.steps{color:#a39d95;font-size:15px}
+</style></head>
+<body><main>
+<h1><img src="icon.png" alt="">To-do</h1>
+<div id="box">
+  <p class="lead">Someone wants to share a To-do list with you.</p>
+  <p>Accept it and the list appears in To-do on your devices. You both see the same list, and either of you can change it.</p>
+  <button id="go">Accept with Google</button>
+  <p class="steps">Google asks you to sign in, then shows the shared list: choose it and tap <b>Select</b>. To-do only gets this one list and its own private folder, nothing else in your Drive.</p>
+</div>
+<p id="msg"></p>
+<footer><a href="index.html">To-do</a> · <a href="privacy.html">Privacy policy</a></footer>
+</main>
+<script src="https://accounts.google.com/gsi/client"></script>
+<script src="https://apis.google.com/js/api.js"></script>
+<script>
+// The invite link: accept.html?f=<the shared list's Drive file>. Accepting = choosing that file in Google's picker,
+// which gives To-do access to it; then the list is added to the user's own To-do (its hidden Drive folder), so
+// every device of theirs syncs it.
+const CLIENT = '62362312423-ulnbfbq0960erceeobgnpkjeb3mpfu7n.apps.googleusercontent.com';   // "Lists web"
+const KEY = 'AIzaSyDUPer7e4CyXqEU2ns-b69eTEvzd9aSbjM';        // Picker only, this site only (not a secret)
+const APP = '62362312423';                                    // the Google Cloud project: To-do's apps share the access
+const SCOPES = 'https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive.file';
+const API = 'https://www.googleapis.com';
+const fid = new URLSearchParams(location.search).get('f');
+const $ = s => document.querySelector(s);
+const say = (html, cls = '') => { $('#msg').className = cls; $('#msg').innerHTML = html; };
+let token = null;
+
+if (!fid) { $('#go').disabled = true; say('This link is missing the list. Ask for a new invite.', 'err'); }
+
+async function call(path, opts = {}) {
+  const r = await fetch(API + path, { ...opts, headers: { Authorization: 'Bearer ' + token, ...(opts.headers || {}) } });
+  if (!r.ok) throw Object.assign(new Error('Google Drive answered ' + r.status), { status: r.status });
+  const t = await r.text();
+  return t ? JSON.parse(t) : {};
+}
+
+$('#go').onclick = () => {
+  say('');
+  const client = google.accounts.oauth2.initTokenClient({ client_id: CLIENT, scope: SCOPES, prompt: 'select_account',
+    callback: r => { if (r.error) return say('Google didn\'t sign you in (' + r.error + ').', 'err'); token = r.access_token; pick(); },
+    error_callback: e => say(e?.type === 'popup_closed' ? 'The Google window was closed. Tap Accept to try again.' : 'Google sign-in didn\'t work.', 'err') });
+  client.requestAccessToken();
+};
+
+function pick() {
+  gapi.load('picker', () => {
+    const view = new google.picker.DocsView(google.picker.ViewId.DOCS).setFileIds(fid).setMode(google.picker.DocsViewMode.LIST);
+    new google.picker.PickerBuilder().addView(view).setOAuthToken(token).setDeveloperKey(KEY).setAppId(APP)
+      .setTitle('Choose the shared list, then Select').setCallback(picked).build().setVisible(true);
+  });
+}
+
+async function picked(d) {
+  if (d.action === google.picker.Action.CANCEL) return say('Not accepted. Tap Accept to try again.', 'err');
+  if (d.action !== google.picker.Action.PICKED) return;
+  if (!d.docs.some(x => x.id === fid)) return say('That wasn\'t the shared list. Tap Accept and choose the one called "To-do: …".', 'err');
+  $('#go').disabled = true;
+  say('Adding it to your To-do…');
+  try {
+    const meta = await call(`/drive/v3/files/${fid}?fields=name,owners(displayName,emailAddress)`);
+    const list = await call(`/drive/v3/files/${fid}?alt=media`);
+    const tab = Object.keys(list.tabs || {})[0];
+    if (!tab) throw new Error('This file isn\'t a To-do list.');
+    const name = list.tabs[tab].name || meta.name.replace(/^To-do: /, '');
+    const owner = meta.owners?.[0] || {};
+    // the user's own To-do file (made here if they've never synced)
+    const q = encodeURIComponent("name='lists.json'");
+    const files = (await call(`/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id)&orderBy=modifiedTime%20desc`)).files || [];
+    const mine = files[0] ? await call(`/drive/v3/files/${files[0].id}?alt=media`) : { tabs: {}, items: {}, gone: {} };
+    mine.shares = mine.shares || {};
+    mine.shares[fid] = { tab, role: 'member', by: owner.displayName || owner.emailAddress || '', name, updatedAt: Date.now() };
+    if (mine.gone) delete mine.gone['shares/' + fid];            // accepted again after leaving
+    const text = JSON.stringify({ app: 'Lists', v: 1, ...mine });
+    if (files[0]) await call(`/upload/drive/v3/files/${files[0].id}?uploadType=media`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: text });
+    else {
+      const b = 'todo' + Math.random().toString(36).slice(2);
+      const multi = `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ name: 'lists.json', parents: ['appDataFolder'] })}\r\n--${b}\r\nContent-Type: application/json\r\n\r\n${text}\r\n--${b}--`;
+      await call('/upload/drive/v3/files?uploadType=multipart', { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${b}` }, body: multi });
+    }
+    $('#box').hidden = true;
+    say(`<b>Accepted.</b> “${name.replace(/[<>&]/g, '')}” is now in your To-do. Open To-do on any device (with sync on, signed in as this Google account): it shows up within a minute.<br><br>Don't have To-do yet? <a href="index.html">Get it here</a>.`, 'ok');
+  } catch (e) {
+    $('#go').disabled = false;
+    say(e.status === 404 ? 'This list isn\'t shared with this Google account. Sign in with the account the invite was sent to.' : 'Something went wrong: ' + e.message, 'err');
+  }
+}
+</script>
+</body></html>
