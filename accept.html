@@ -20,7 +20,8 @@
   <p class="lead">Someone wants to share a To-do list with you.</p>
   <p>Accept it and the list appears in To-do on your devices. You both see the same list, and either of you can change it.</p>
   <button id="go">Accept with Google</button>
-  <p class="steps">Google asks you to sign in, then shows the shared list: choose it and tap <b>Select</b>. To-do only gets this one list and its own private folder, nothing else in your Drive.</p>
+  <p class="steps" id="gsteps">Google asks you to sign in, then shows the shared list: choose it and tap <b>Select</b>. To-do only gets this one list and its own private folder, nothing else in your Drive.</p>
+  <p class="steps" id="msteps" hidden>Sign in with your Microsoft account and allow To-do to open the shared list in OneDrive.</p>
 </div>
 <p id="msg"></p>
 <footer><a href="index.html">To-do</a> · <a href="privacy.html">Privacy policy</a></footer>
@@ -37,12 +38,14 @@ const KEY = 'AIzaSyDUPer7e4CyXqEU2ns-b69eTEvzd9aSbjM';        // Picker only, th
 const APP = '62362312423';                                    // the Google Cloud project: To-do's apps share the access
 const SCOPES = 'https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive.file';
 const API = 'https://www.googleapis.com';
-const fid = new URLSearchParams(location.search).get('f');
+const params = new URLSearchParams(location.search);
+const fid = params.get('f');
+const od = params.get('od'), odi = params.get('odi');          // a list shared from OneDrive: its link, or (email invites) its ids
 const $ = s => document.querySelector(s);
 const say = (html, cls = '') => { $('#msg').className = cls; $('#msg').innerHTML = html; };
 let token = null;
-
-if (!fid) { $('#go').disabled = true; say('This link is missing the list. Ask for a new invite.', 'err'); }
+if (od || odi) { $('#go').textContent = 'Accept with Microsoft'; $('#gsteps').hidden = true; $('#msteps').hidden = false; }
+else if (!fid) { $('#go').disabled = true; say('This link is missing the list. Ask for a new invite.', 'err'); }
 
 async function call(path, opts = {}) {
   const r = await fetch(API + path, { ...opts, headers: { Authorization: 'Bearer ' + token, ...(opts.headers || {}) } });
@@ -53,6 +56,7 @@ async function call(path, opts = {}) {
 
 $('#go').onclick = () => {
   say('');
+  if (od || odi) return acceptMicrosoft();
   const client = google.accounts.oauth2.initTokenClient({ client_id: CLIENT, scope: SCOPES, prompt: 'select_account',
     callback: r => { if (r.error) return say('Google didn\'t sign you in (' + r.error + ').', 'err'); token = r.access_token; pick(); },
     error_callback: e => say(e?.type === 'popup_closed' ? 'The Google window was closed. Tap Accept to try again.' : 'Google sign-in didn\'t work.', 'err') });
@@ -99,6 +103,75 @@ async function picked(d) {
   } catch (e) {
     $('#go').disabled = false;
     say(e.status === 404 ? 'This list isn\'t shared with this Google account, or its owner stopped sharing it. If the invite came by email, sign in with that account; otherwise ask for a new link.' : 'Something went wrong: ' + e.message, 'err');
+  }
+}
+
+// ---------- Microsoft (OneDrive) ----------
+// The same as To-do's own Microsoft sign-in (web/src/msauth.js): the sign-in window, then tokens for this page only.
+const MS_CLIENT = '9513c0e4-8727-49a5-bf45-2695b21973f0';      // the "To-do" app registration (not a secret)
+const MS_AUTH = 'https://login.microsoftonline.com/common/oauth2/v2.0', GRAPH = 'https://graph.microsoft.com/v1.0';
+const MS_SCOPES = 'openid profile offline_access User.Read Files.ReadWrite.AppFolder Files.ReadWrite.All';
+const b64url = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+async function msToken() {
+  const w = window.open('', 'todo-ms', 'width=480,height=640');
+  if (!w) throw new Error('Your browser blocked the Microsoft window. Allow pop-ups for this page and tap Accept again.');
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
+  const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+  const st = b64url(crypto.getRandomValues(new Uint8Array(16))), redirect = new URL('auth.html', location.href).href;
+  w.location.href = `${MS_AUTH}/authorize?` + new URLSearchParams({ client_id: MS_CLIENT, response_type: 'code', redirect_uri: redirect, response_mode: 'query',
+    scope: MS_SCOPES, code_challenge: challenge, code_challenge_method: 'S256', state: st, prompt: 'select_account' });
+  const back = await new Promise((ok, no) => {
+    const t = setInterval(() => {
+      if (w.closed) { clearInterval(t); no(new Error('The Microsoft window was closed. Tap Accept to try again.')); return; }
+      let href = ''; try { href = w.location.href; } catch { return; }
+      if (href.startsWith(redirect)) { clearInterval(t); w.close(); ok(new URL(href).searchParams); }
+    }, 250);
+  });
+  if (back.get('state') !== st || !back.get('code')) throw new Error((back.get('error_description') || 'Microsoft didn\'t allow it.').split('\r\n')[0]);
+  const j = await (await fetch(`${MS_AUTH}/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: MS_CLIENT, grant_type: 'authorization_code', code: back.get('code'), redirect_uri: redirect, code_verifier: verifier, scope: MS_SCOPES }) })).json();
+  if (!j.access_token) throw new Error(j.error_description?.split('\r\n')[0] || 'Microsoft didn\'t sign you in.');
+  return j.access_token;
+}
+async function g(path, opts = {}) {
+  const r = await fetch(GRAPH + path, { ...opts, headers: { Authorization: 'Bearer ' + token, ...(opts.headers || {}) } });
+  if (!r.ok) throw Object.assign(new Error('OneDrive answered ' + r.status), { status: r.status });
+  const t = await r.text(); return t ? JSON.parse(t) : {};
+}
+const download = async item => { const r = await fetch(item['@microsoft.graph.downloadUrl']); if (!r.ok) throw Object.assign(new Error('OneDrive answered ' + r.status), { status: r.status }); return r.json(); };
+async function acceptMicrosoft() {
+  try { token = await msToken(); } catch (e) { return say(e.message, 'err'); }
+  $('#go').disabled = true;
+  say('Adding it to your To-do…');
+  try {
+    let item;
+    if (od) {                                   // a link: join it (OneDrive then lets this account open the file)
+      const url = atob(od.replace(/-/g, '+').replace(/_/g, '/'));
+      const id = 'u!' + btoa(url).replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
+      const it = await g(`/shares/${id}/driveItem`, { headers: { Prefer: 'redeemSharingLink' } });
+      item = await g(`/drives/${it.parentReference.driveId}/items/${it.id}`);
+    } else {
+      const [, d, i] = odi.split('.');
+      item = await g(`/drives/${d}/items/${i}`);
+    }
+    const sid = `od.${item.parentReference.driveId}.${item.id}`;
+    const list = await download(item);
+    const tab = Object.keys(list.tabs || {})[0];
+    if (!tab) throw new Error('This file isn\'t a To-do list.');
+    const name = list.tabs[tab].name || 'Shared list';
+    const by = item.createdBy?.user?.displayName || item.shared?.owner?.user?.displayName || '';
+    const ROOT = '/me/drive/special/approot:/lists.json';
+    let mine = { tabs: {}, items: {}, gone: {} };
+    try { mine = await download(await g(ROOT)); } catch (e) { if (e.status !== 404) throw e; }
+    mine.shares = mine.shares || {};
+    mine.shares[sid] = { tab, role: 'member', by, name, updatedAt: Date.now() };
+    if (mine.gone) delete mine.gone['shares/' + sid];
+    await g(`${ROOT}:/content`, { method: 'PUT', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ app: 'Lists', v: 1, ...mine }) });
+    $('#box').hidden = true;
+    say(`<b>Accepted.</b> “${name.replace(/[<>&]/g, '')}” is now in your To-do. Open To-do on any device (with sync on, signed in with this Microsoft account): it shows up within a minute.<br><br>Don't have To-do yet? <a href="index.html">Get it here</a>.`, 'ok');
+  } catch (e) {
+    $('#go').disabled = false;
+    say(e.status === 404 || e.status === 403 ? 'This list isn\'t shared with this Microsoft account, or its owner stopped sharing it. Ask for a new link.' : 'Something went wrong: ' + e.message, 'err');
   }
 }
 </script>
