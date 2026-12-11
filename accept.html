@@ -20,7 +20,8 @@
 <script src="https://accounts.google.com/gsi/client"></script>
 <script src="https://apis.google.com/js/api.js"></script>
 <script>
-// The invite link: accept.html?f=<the shared list's Drive file>. Accepting = choosing that file in Google's picker,
+// The invite link: accept.html?f=<the shared list's Drive file> (sent by Google's email, or by the owner through
+// WhatsApp, Messages or any app: then the file is open to anyone with the link). Accepting = choosing that file in Google's picker,
 // which gives To-do access to it; then the list is added to the user's own To-do (its hidden Drive folder), so
 // every device of theirs syncs it.
 const CLIENT = '62362312423-ulnbfbq0960erceeobgnpkjeb3mpfu7n.apps.googleusercontent.com';   // "Lists web"
@@ -89,7 +90,7 @@ async function picked(d) {
     say(`<b>Accepted.</b> “${name.replace(/[<>&]/g, '')}” is now in your To-do. Open To-do on any device (with sync on, signed in as this Google account): it shows up within a minute.<br><br>Don't have To-do yet? <a href="index.html">Get it here</a>.`, 'ok');
   } catch (e) {
     $('#go').disabled = false;
-    say(e.status === 404 ? 'This list isn\'t shared with this Google account. Sign in with the account the invite was sent to.' : 'Something went wrong: ' + e.message, 'err');
+    say(e.status === 404 ? 'This list isn\'t shared with this Google account, or its owner stopped sharing it. If the invite came by email, sign in with that account; otherwise ask for a new link.' : 'Something went wrong: ' + e.message, 'err');
   }
 }
 </script>
