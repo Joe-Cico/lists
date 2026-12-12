@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A list for you · To-do</title>
+<meta name="description" content="Someone sent you a copy of their list. Add it to To-do in one tap.">
+<meta property="og:type" content="website"><meta property="og:site_name" content="To-do">
+<meta property="og:title" content="A list for you on To-do">
+<meta property="og:description" content="A ready-made list to use as your own. Tap to add it.">
+<meta property="og:image" content="https://joe-cico.github.io/lists/share.jpg?v=3"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="https://joe-cico.github.io/lists/share.jpg?v=3">
+<link rel="icon" href="icon.png"><link rel="stylesheet" href="style.css">
+<style>
+  button{font:inherit;font-weight:600;font-size:17px;padding:13px 20px;border-radius:10px;border:0;background:#eeebe6;color:#121110;cursor:pointer;margin:8px 8px 0 0}
+  button.soft{background:#34312d;color:#eeebe6}
+  button[disabled]{opacity:.5;cursor:default}
+  #items{background:var(--panel);border-radius:14px;padding:12px 20px;list-style:none}
+  #items li{padding:6px 0;border-bottom:1px solid #2c2926}#items li:last-child{border:0}
+  .err{color:#ff8a70}.ok{color:#9be29b}.steps{color:#a39d95;font-size:15px}
+</style></head>
+<body><main>
+<h1><img src="icon.png" alt="">To-do</h1>
+<div id="box">
+  <p class="lead" id="title">A list for you</p>
+  <p>A copy of someone's list, to use as your own (like a checklist). It isn't shared: your changes stay yours.</p>
+  <ul id="items"></ul>
+  <button id="google">Add with Google</button><button id="microsoft">Add with Microsoft</button><button id="copy" class="soft">Copy the items</button>
+  <p class="steps">Choose the account you use in To-do. The list goes to your To-do's own private folder, then shows up on your devices within a minute. Already in To-do? You can also paste this page's link into “Add an item”.</p>
+</div>
+<p id="msg"></p>
+<footer><a href="index.html">To-do</a> · <a href="privacy.html">Privacy policy</a></footer>
+</main>
+<script>
+// A list template (2026-12-11): the list's name and items are in this link itself, after the # (never sent to any
+// server). Adding it = writing a new list into the user's own To-do file (Google Drive's hidden app folder, or
+// OneDrive's Apps/To-do), the same file the apps sync.
+const $ = s => document.querySelector(s);
+const say = (html, cls = '') => { $('#msg').className = cls; $('#msg').innerHTML = html; };
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+let tpl = null;
+try {
+  const c = (location.hash.match(/c=([\w-]+)/) || [])[1];
+  const s = atob(c.replace(/-/g, '+').replace(/_/g, '/'));
+  tpl = JSON.parse(new TextDecoder().decode(Uint8Array.from(s, x => x.charCodeAt(0))));
+} catch {}
+if (!tpl?.n) { $('#box').hidden = true; say('This link is missing the list. Ask for a new one.', 'err'); }
+else {
+  document.title = `${tpl.n} · To-do`;
+  $('#title').textContent = `“${tpl.n}”`;
+  $('#items').innerHTML = (tpl.i || []).map(x => `<li>${esc(x)}</li>`).join('') || '<li>(no items yet)</li>';
+}
+const id = p => p + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+/** The user's To-do data with this list added. */
+function withList(mine) {
+  mine = mine || {}; mine.tabs = mine.tabs || {}; mine.items = mine.items || {}; mine.gone = mine.gone || {};
+  const now = Date.now(), tab = id('tab'), order = Math.max(0, ...Object.values(mine.tabs).map(t => t.order || 0)) + 1;
+  mine.tabs[tab] = { name: String(tpl.n).slice(0, 40), order, createdAt: now, updatedAt: now, ...(tpl.a ? { aisles: true } : {}) };
+  (tpl.i || []).slice(0, 300).forEach((text, k) => { mine.items[id('item')] = { tab, text: String(text).slice(0, 200), order: k + 1, doneAt: null, createdAt: now, updatedAt: now + k }; });
+  return { app: 'Lists', v: 1, ...mine };
+}
+const done = () => { $('#box').hidden = true; say(`<b>Added.</b> “${esc(tpl.n)}” is now in your To-do. Open To-do (with sync on, signed in with this account): it shows up within a minute.<br><br>Don't have To-do yet? <a href="index.html">Get it here</a>.`, 'ok'); };
+const busy = on => document.querySelectorAll('button').forEach(b => { b.disabled = on; });
+
+// ---------- Google: To-do's hidden app folder in Drive ----------
+const G_CLIENT = '62362312423-ulnbfbq0960erceeobgnpkjeb3mpfu7n.apps.googleusercontent.com';
+$('#google').onclick = () => {
+  say('');
+  const go = () => google.accounts.oauth2.initTokenClient({ client_id: G_CLIENT, scope: 'https://www.googleapis.com/auth/drive.appdata', prompt: 'select_account',
+    callback: r => r.error ? say('Google didn\'t sign you in.', 'err') : addGoogle(r.access_token),
+    error_callback: e => say(e?.type === 'popup_closed' ? 'The Google window was closed. Tap Add to try again.' : 'Google sign-in didn\'t work.', 'err') }).requestAccessToken();
+  if (window.google?.accounts?.oauth2) return go();
+  const s = document.createElement('script'); s.src = 'https://accounts.google.com/gsi/client'; s.onload = go; document.head.append(s);
+};
+async function addGoogle(token) {
+  busy(true); say('Adding it to your To-do…');
+  const call = async (path, opts = {}) => {
+    const r = await fetch('https://www.googleapis.com' + path, { ...opts, headers: { Authorization: 'Bearer ' + token, ...(opts.headers || {}) } });
+    if (!r.ok) throw new Error('Google Drive answered ' + r.status);
+    const t = await r.text(); return t ? JSON.parse(t) : {};
+  };
+  try {
+    const q = encodeURIComponent("name='lists.json'");
+    const files = (await call(`/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id)&orderBy=modifiedTime%20desc`)).files || [];
+    const text = JSON.stringify(withList(files[0] ? await call(`/drive/v3/files/${files[0].id}?alt=media`) : null));
+    if (files[0]) await call(`/upload/drive/v3/files/${files[0].id}?uploadType=media`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: text });
+    else {
+      const b = 'todo' + Math.random().toString(36).slice(2);
+      const multi = `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ name: 'lists.json', parents: ['appDataFolder'] })}\r\n--${b}\r\nContent-Type: application/json\r\n\r\n${text}\r\n--${b}--`;
+      await call('/upload/drive/v3/files?uploadType=multipart', { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${b}` }, body: multi });
+    }
+    done();
+  } catch (e) { busy(false); say('Something went wrong: ' + esc(e.message), 'err'); }
+}
+
+// ---------- Microsoft: OneDrive's Apps/To-do (as To-do's own sign-in, web/src/msauth.js) ----------
+const MS_CLIENT = '9513c0e4-8727-49a5-bf45-2695b21973f0', MS_AUTH = 'https://login.microsoftonline.com/common/oauth2/v2.0';
+const MS_SCOPES = 'openid profile offline_access User.Read Files.ReadWrite.AppFolder';
+const b64url = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+$('#microsoft').onclick = async () => {
+  say('');
+  const w = window.open('', 'todo-ms', 'width=480,height=640');
+  if (!w) return say('Your browser blocked the Microsoft window. Allow pop-ups for this page and tap Add again.', 'err');
+  try {
+    const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
+    const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+    const st = b64url(crypto.getRandomValues(new Uint8Array(16))), redirect = new URL('auth.html', location.href).href;
+    w.location.href = `${MS_AUTH}/authorize?` + new URLSearchParams({ client_id: MS_CLIENT, response_type: 'code', redirect_uri: redirect, response_mode: 'query',
+      scope: MS_SCOPES, code_challenge: challenge, code_challenge_method: 'S256', state: st, prompt: 'select_account' });
+    const back = await new Promise((ok, no) => {
+      const t = setInterval(() => {
+        if (w.closed) { clearInterval(t); no(new Error('The Microsoft window was closed. Tap Add to try again.')); return; }
+        let href = ''; try { href = w.location.href; } catch { return; }
+        if (href.startsWith(redirect)) { clearInterval(t); w.close(); ok(new URL(href).searchParams); }
+      }, 250);
+    });
+    if (back.get('state') !== st || !back.get('code')) throw new Error((back.get('error_description') || 'Microsoft didn\'t allow it.').split('\r\n')[0]);
+    const j = await (await fetch(`${MS_AUTH}/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id: MS_CLIENT, grant_type: 'authorization_code', code: back.get('code'), redirect_uri: redirect, code_verifier: verifier, scope: MS_SCOPES }) })).json();
+    if (!j.access_token) throw new Error('Microsoft didn\'t sign you in.');
+    busy(true); say('Adding it to your To-do…');
+    const H = { Authorization: 'Bearer ' + j.access_token }, ROOT = 'https://graph.microsoft.com/v1.0/me/drive/special/approot:/lists.json';
+    let mine = null;
+    const r = await fetch(ROOT, { headers: H });
+    if (r.ok) mine = await (await fetch((await r.json())['@microsoft.graph.downloadUrl'])).json();
+    else if (r.status !== 404) throw new Error('OneDrive answered ' + r.status);
+    const put = await fetch(ROOT + ':/content', { method: 'PUT', headers: { ...H, 'Content-Type': 'text/plain' }, body: JSON.stringify(withList(mine)) });
+    if (!put.ok) throw new Error('OneDrive answered ' + put.status);
+    done();
+  } catch (e) { busy(false); say(esc(e.message), 'err'); }
+};
+
+$('#copy').onclick = async () => {
+  const text = `${tpl.n}\n` + (tpl.i || []).map(x => `- ${x}`).join('\n');
+  try { await navigator.clipboard.writeText(text); say('Copied. Paste it anywhere, or into “Add an item” in To-do to add every line.', 'ok'); }
+  catch { say(esc(text).replace(/\n/g, '<br>')); }
+};
+</script>
+</body></html>
