@@ -4,3 +4,6 @@ main{max-width:680px;margin:0 auto;padding:48px 20px 64px}
 h1{font-size:40px;line-height:1.1;margin:0 0 8px;display:flex;align-items:center;gap:14px}h1 img{width:56px;height:56px;border-radius:12px}
 h2{font-size:20px;margin:32px 0 8px}p,li{color:#d8d3cc}.lead{font-size:20px;color:var(--ink)}
 a{color:#ff8a70}footer{margin-top:48px;color:var(--muted);font-size:14px}
+/* the name in To-do's font: Fraunces (SIL Open Font License, fonts/Fraunces-OFL.txt), only the letters of "To-do" */
+@font-face{font-family:"Fraunces To-do";src:url(fonts/fraunces-todo.woff2) format("woff2");font-weight:600;font-display:block}
+h1{font-family:"Fraunces To-do",Georgia,serif;font-weight:600}
